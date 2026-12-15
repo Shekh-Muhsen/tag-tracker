@@ -58,6 +58,10 @@ public class PollWorker extends Worker {
         Notify.syncStatus(ctx, added > 0
                 ? prefix + " · " + added + " new location(s)" + (drive ? " · synced" : "") + " · " + when
                 : prefix + " · last check " + when, ongoing);
+
+        // Once a day, also check for a new app version (self-gated to 24h) so the user is told
+        // about updates even when they don't open the app. Never fails the poll.
+        try { UpdateChecker.checkDaily(ctx); } catch (Throwable ignored) {}
         return Result.success();
     }
 

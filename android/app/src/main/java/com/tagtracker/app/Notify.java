@@ -12,7 +12,9 @@ import android.os.Build;
 final class Notify {
     private static final String CHANNEL = "sync";
     private static final String CHANNEL_ALERT = "theft";
+    private static final String CHANNEL_UPDATE = "updates";
     private static final int ID = 1;
+    private static final int ID_UPDATE = 2;
 
     private Notify() {}
 
@@ -31,8 +33,38 @@ final class Notify {
                 ch.setDescription("Alerts you when a guarded tag moves");
                 nm.createNotificationChannel(ch);
             }
+            if (nm.getNotificationChannel(CHANNEL_UPDATE) == null) {
+                NotificationChannel ch = new NotificationChannel(CHANNEL_UPDATE, "App updates",
+                        NotificationManager.IMPORTANCE_DEFAULT); // noticeable once, but not alarming
+                ch.setDescription("Tells you when a new version of the app is available");
+                nm.createNotificationChannel(ch);
+            }
         }
         return nm;
+    }
+
+    /** Once-a-day "a new version is available" notice. Tapping it opens the app and shows the full
+     *  install dialog (with the release notes). */
+    static void updateAvailable(Context ctx, String tag) {
+        NotificationManager nm = mgr(ctx);
+        if (nm == null) return;
+        Intent open = new Intent(ctx, MainActivity.class)
+                .putExtra(MainActivity.EXTRA_CHECK_UPDATE, true)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent tap = PendingIntent.getActivity(ctx, 2, open, PendingIntent.FLAG_IMMUTABLE);
+        Notification.Builder b = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                ? new Notification.Builder(ctx, CHANNEL_UPDATE)
+                : new Notification.Builder(ctx);
+        Notification n = b.setContentTitle("Update available (" + tag + ")")
+                .setContentText("Tap to update Tag Tracker. Your login and history stay.")
+                .setSmallIcon(R.drawable.ic_launcher)
+                .setContentIntent(tap)
+                .setAutoCancel(true)
+                .build();
+        try {
+            nm.notify(ID_UPDATE, n);
+        } catch (SecurityException ignored) {
+        }
     }
 
     /** Loud alert when a guarded tag moves. Actions: open the map, open Maps, or ring the tag. */

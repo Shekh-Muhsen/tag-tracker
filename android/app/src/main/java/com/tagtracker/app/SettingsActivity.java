@@ -325,6 +325,44 @@ public class SettingsActivity extends Activity {
             button("Set an app password", v -> showAppLockDialog());
         }
 
+        heading("7. App updates");
+        note("New versions are published on GitHub. The app checks once a day on its own and can also "
+                + "check right now. Updates install OVER the app, so your Google login, license and saved history "
+                + "stay – you won't have to sign in again.");
+        boolean autoUpdate = TagApp.prefs(this).getBoolean(TagApp.KEY_AUTO_UPDATE, false);
+        info(autoUpdate ? "✓ Auto-update is ON – new versions install by themselves."
+                : "Auto-update is off – the app asks you before installing a new version.");
+        button(autoUpdate ? "Turn OFF auto-update" : "Turn ON auto-update (install new versions automatically)", v -> {
+            boolean turningOn = !autoUpdate;
+            TagApp.prefs(this).edit().putBoolean(TagApp.KEY_AUTO_UPDATE, turningOn).apply();
+            if (turningOn && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O
+                    && !getPackageManager().canRequestPackageInstalls()) {
+                // Silent install needs the "install unknown apps" permission. Ask for it up front
+                // so the daily auto-update can actually complete without a prompt later.
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle("One-time permission")
+                        .setMessage("For automatic updates to install on their own, allow Tag Tracker to "
+                                + "install apps on the next screen. Without it, the app will still ask you "
+                                + "each time instead.")
+                        .setPositiveButton("Open settings", (d, w) -> {
+                            try {
+                                startActivity(new Intent(
+                                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        android.net.Uri.parse("package:" + getPackageName())));
+                            } catch (Exception e) {
+                                toast("Open Settings → Apps → Tag Tracker → Install unknown apps.");
+                            }
+                        })
+                        .setNegativeButton("Later", null)
+                        .show();
+            }
+            render();
+        });
+        button("Check for updates now", v -> {
+            toast("Checking for updates…");
+            UpdateChecker.check(this, true);
+        });
+
         heading("Legal & privacy");
         note("Not affiliated with Google. This app uses an UNOFFICIAL method to read the Find network – "
                 + "Google may block it at any time, and it may violate Google's Terms of Service. For tracking "

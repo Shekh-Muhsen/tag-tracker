@@ -25,6 +25,10 @@ import java.io.FileOutputStream;
  * an HTTP server. No login, no remote server.
  */
 public class MainActivity extends Activity {
+    /** Set on the intent fired by the "update available" notification, so opening from it jumps
+     *  straight to the install dialog. */
+    public static final String EXTRA_CHECK_UPDATE = "check_update";
+
     private WebView web;
     private WebViewAssetLoader loader;
 
@@ -89,7 +93,12 @@ public class MainActivity extends Activity {
             try { TagApp.py(this).callAttr("set_phone_id", TagApp.deviceId(this)); } catch (Exception ignored) {}
         }).start();
         maybeRestoreFromDrive();
-        maybeCheckForUpdate();
+        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_CHECK_UPDATE, false)) {
+            // Opened from the "update available" notification: show the install dialog right away.
+            UpdateChecker.check(this, true);
+        } else {
+            maybeCheckForUpdate();
+        }
         if (savedInstanceState != null) web.restoreState(savedInstanceState);
         else web.loadUrl("https://appassets.androidplatform.net/assets/web/index.html");
     }
@@ -231,15 +240,11 @@ public class MainActivity extends Activity {
         return e.getMessage() != null ? e.getMessage() : e.toString();
     }
 
-    /** Quiet background update check, at most once a day, so the user hears about new versions
-     *  without having to look. It only shows a dialog when a newer version actually exists. */
+    /** Quiet once-a-day update check when the app is opened, in case the background worker has
+     *  been throttled. UpdateChecker.checkDaily() self-gates to 24h (shared with the worker, so at
+     *  most one check per day) and notifies / auto-installs as the user chose. */
     private void maybeCheckForUpdate() {
-        final String KEY = "last_update_check";
-        long now = System.currentTimeMillis();
-        long last = TagApp.prefs(this).getLong(KEY, 0);
-        if (now - last < 24 * 60 * 60 * 1000L) return;
-        TagApp.prefs(this).edit().putLong(KEY, now).apply();
-        UpdateChecker.check(this, false);
+        new Thread(() -> UpdateChecker.checkDaily(this)).start();
     }
 
     @Override
@@ -285,11 +290,28 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        // Notification tapped while the app was already open: show the install dialog.
+        if (intent != null && intent.getBooleanExtra(EXTRA_CHECK_UPDATE, false)) {
+            setIntent(intent);
+            UpdateChecker.check(this, true);
+        }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         // App lock gate: require the app password (this phone only) once per launch.
         if (TagApp.hasAppLock(this) && !TagApp.appUnlocked) {
             startActivity(new Intent(this, LockActivity.class));
+            return;
+        }
+        // Coming back to the map (e.g. after unlocking Pro on the License screen): re-check the
+        // license so a just-activated key takes effect immediately, instead of the page keeping its
+        // stale "free" state and bouncing every tag tap to the license window until an app restart.
+        if (web != null) {
+            web.evaluateJavascript("window.__ttRefresh && window.__ttRefresh();", null);
         }
     }
 

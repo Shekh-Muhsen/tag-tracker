@@ -384,6 +384,20 @@
   }
   setInterval(() => { if ($('autoRefresh').checked && !document.hidden) refresh(); }, 60000);
 
+  // Re-check devices + license whenever the page comes back to the foreground — e.g. after the
+  // user returns from the native License or Settings screen. Without this the page keeps its old
+  // `licensed=false`, so a freshly-unlocked tag would keep bouncing to the license window until the
+  // app is restarted. The native side also calls window.__ttRefresh() from onResume for reliability.
+  // Coalesce the several triggers (onResume + focus + visibility) into a single fetch.
+  let __refreshSoon = 0;
+  function refreshSoon() {
+    clearTimeout(__refreshSoon);
+    __refreshSoon = setTimeout(() => refresh().catch(() => {}), 150);
+  }
+  window.__ttRefresh = refreshSoon;
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshSoon(); });
+  window.addEventListener('focus', refreshSoon);
+
   if (range.h === 'custom') range.h = '168';
   markRange();
   refresh();

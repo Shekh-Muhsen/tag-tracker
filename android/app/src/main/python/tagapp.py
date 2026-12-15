@@ -5,10 +5,14 @@ time. Java calls these functions through Chaquopy; everything returns plain stri
 """
 import json
 import os
+import threading
 import time
 import traceback
 
 _ready = False
+# Serialises every write to the on-disk JSON files so concurrent threads (UI, the background
+# poll worker, Drive sync) can't clobber each other's updates.
+_file_lock = threading.RLock()
 
 
 def init(files_dir: str):
@@ -29,17 +33,79 @@ def _status_path():
     return DATA_DIR / "app_status.json"
 
 
-def _load_status() -> dict:
+def _license_path():
+    from server.config import DATA_DIR
+    return DATA_DIR / "license.json"
+
+
+def _atomic_write(path, text: str):
+    """Write so a crash or a killed background worker can never leave a half-written file.
+    We write a temp file, flush it all the way to disk, then rename it over the target — a
+    rename is atomic, so a reader sees either the whole old file or the whole new one."""
+    tmp = path.with_name(path.name + ".tmp")
+    with _file_lock:
+        with open(tmp, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+
+
+def _read_json(path) -> dict:
     try:
-        return json.loads(_status_path().read_text())
+        return json.loads(path.read_text())
     except Exception:
         return {}
 
 
+def _load_status() -> dict:
+    return _read_json(_status_path())
+
+
 def _save_status(**kw):
+    # Lock the whole read-modify-write so a concurrent writer can't drop our keys.
+    with _file_lock:
+        s = _load_status()
+        s.update(kw)
+        _atomic_write(_status_path(), json.dumps(s))
+
+
+# ---------- license storage ----------
+# The license lives in its OWN file, written only when the user activates or clears it. It is
+# deliberately kept out of app_status.json, which the background worker rewrites constantly —
+# that churn used to corrupt or overwrite the saved key, losing an activation that had succeeded.
+
+def _load_license() -> dict:
+    # Once the dedicated file exists it is the single source of truth — even when empty (a cleared
+    # license), so we must NOT fall back to the legacy copy and resurrect a removed key.
+    if _license_path().exists():
+        return _read_json(_license_path())
+    # First run on a build that has this file: migrate the key out of the old app_status.json.
     s = _load_status()
-    s.update(kw)
-    _status_path().write_text(json.dumps(s))
+    if s.get("license_key"):
+        lic = {"license_key": s.get("license_key"),
+               "license_activated": int(s.get("license_activated", 0) or 0)}
+        try:
+            _save_license(lic)
+            _strip_legacy_license()
+        except Exception:
+            pass
+        return lic
+    return {}
+
+
+def _save_license(lic: dict):
+    _atomic_write(_license_path(), json.dumps(lic))
+
+
+def _strip_legacy_license():
+    """Remove the key from the old location so app_status.json churn can never bring it back."""
+    with _file_lock:
+        s = _load_status()
+        if "license_key" in s or "license_activated" in s:
+            s.pop("license_key", None)
+            s.pop("license_activated", None)
+            _atomic_write(_status_path(), json.dumps(s))
 
 
 # ---------- account ----------
@@ -381,14 +447,14 @@ def set_phone_id(phone_id: str):
 
 def license_state(phone_id: str = "") -> dict:
     from server import license as lic
-    s = _load_status()
     if not phone_id:
-        phone_id = s.get("phone_id", "")
-    key = s.get("license_key")
+        phone_id = _load_status().get("phone_id", "")
+    licd = _load_license()
+    key = licd.get("license_key")
     if not key:
         return {"licensed": False, "tags": lic.FREE_TAGS, "free_hours": lic.FREE_HISTORY_HOURS,
                 "reason": "", "expiry": 0}
-    r = lic.verify(key, phone_id, s.get("license_activated", 0))
+    r = lic.verify(key, phone_id, licd.get("license_activated", 0))
     r["free_hours"] = lic.FREE_HISTORY_HOURS
     return r
 
@@ -399,16 +465,17 @@ def set_license(key: str, phone_id: str) -> str:
     now = int(time.time())
     r = lic.verify(key, phone_id, now)  # start the clock at 'now' for duration keys
     if r["licensed"]:
-        s = _load_status()
+        prev = _load_license()
         # Re-entering the SAME key keeps its original activation (doesn't restart the clock).
-        activated = s.get("license_activated", 0) if s.get("license_key") == key and s.get("license_activated") else now
-        _save_status(license_key=key, license_activated=activated)
+        activated = prev.get("license_activated", 0) if prev.get("license_key") == key and prev.get("license_activated") else now
+        _save_license({"license_key": key, "license_activated": int(activated)})
         r = lic.verify(key, phone_id, activated)
     return json.dumps(r)
 
 
 def clear_license():
-    _save_status(license_key=None, license_activated=0)
+    _save_license({})
+    _strip_legacy_license()
 
 
 def devices_json(interval_minutes: int, backup_enabled: bool, parked: bool = False, phone_id: str = "") -> str:

@@ -2,6 +2,7 @@ package com.tagtracker.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.net.Uri;
@@ -58,6 +59,56 @@ public class UpdateChecker {
                 if (userInitiated) toast(activity, "Update check failed: " + msg(e));
             }
         }).start();
+    }
+
+    /**
+     * The once-a-day automatic check. Safe to call from anywhere (the background poll worker, or
+     * the app opening) on a background thread — it is gated to run at most once every 24 hours, and
+     * only marks itself "done" after it actually reached GitHub, so a day spent offline retries on
+     * the next poll instead of silently skipping.
+     *
+     * If a newer version exists: when the user turned auto-update ON and has already allowed app
+     * installs, it downloads and installs silently; otherwise it posts a notification the user taps
+     * to install (which opens the full "what's new" dialog).
+     */
+    static void checkDaily(Context ctx) {
+        final String KEY = "last_update_check";
+        long now = System.currentTimeMillis();
+        if (now - TagApp.prefs(ctx).getLong(KEY, 0) < 24 * 60 * 60 * 1000L) return;
+        try {
+            JSONObject rel = fetchLatest();
+            String latestTag = rel.optString("tag_name", "");
+            String apkUrl = findApkUrl(rel);
+            if (latestTag.isEmpty() || apkUrl == null) return;  // bad release; retry next time
+            TagApp.prefs(ctx).edit().putLong(KEY, now).apply();  // reached GitHub → count as checked
+            if (!isNewer(latestTag, currentVersion(ctx))) return;
+
+            boolean auto = TagApp.prefs(ctx).getBoolean(TagApp.KEY_AUTO_UPDATE, false);
+            boolean canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                    || ctx.getPackageManager().canRequestPackageInstalls();
+            if (auto && canInstall) {
+                installInBackground(ctx, apkUrl);              // silent, user opted in
+            } else {
+                Notify.updateAvailable(ctx, latestTag);        // tap to install
+            }
+        } catch (Exception ignored) {
+            // Offline or rate-limited: timestamp not advanced, so the next poll tries again.
+        }
+    }
+
+    /** Download + launch the installer without any UI (used by the opt-in auto-update path). */
+    private static void installInBackground(Context ctx, String apkUrl) {
+        try {
+            File apk = new File(ctx.getCacheDir(), "TagTracker-update.apk");
+            download(apkUrl, apk);
+            Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".files", apk);
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri, "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+        } catch (Exception ignored) {
+            // If the silent install can't start, the user still sees it on the next manual check.
+        }
     }
 
     private static JSONObject fetchLatest() throws Exception {
@@ -165,7 +216,7 @@ public class UpdateChecker {
 
     // ---------- version compare ----------
 
-    static String currentVersion(Activity a) {
+    static String currentVersion(Context a) {
         try {
             PackageInfo pi = a.getPackageManager().getPackageInfo(a.getPackageName(), 0);
             return pi.versionName != null ? pi.versionName : "";
